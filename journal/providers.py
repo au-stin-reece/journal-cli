@@ -85,8 +85,22 @@ def detect_provider(api_key: str) -> Optional[str]:
     return None
 
 
+# A morning journal shouldn't hang: give up on a reply after 90 seconds and
+# retry once, so the user gets the "Try again?" prompt within about 3 minutes.
+REQUEST_TIMEOUT = 90.0
+MAX_RETRIES = 1
+
+
 class AIError(Exception):
-    """A provider error, with a message that's fine to show the user as-is."""
+    """A provider error, with a message that's fine to show the user as-is.
+
+    retryable is True when trying again later is likely to work (the service
+    is overloaded, rate limited, or unreachable).
+    """
+
+    def __init__(self, message: str, retryable: bool = False):
+        super().__init__(message)
+        self.retryable = retryable
 
 
 def parse_json(text: str) -> dict:
@@ -121,9 +135,19 @@ def _friendly_error(exc: Exception, model: str) -> AIError:
     if name == "NotFoundError":
         return AIError(f"The model {model!r} wasn't found. Run `journal setup` to pick a different one.")
     if name == "RateLimitError":
-        return AIError("Rate limited or out of credits. Wait a moment, or check your account's billing.")
-    if name in ("APIConnectionError", "APITimeoutError"):
-        return AIError("Couldn't reach the AI provider. Check your internet connection.")
+        return AIError(
+            "Rate limited or out of credits. Wait a moment, or check your account's billing.", retryable=True
+        )
+    if name == "APITimeoutError":
+        return AIError("The AI service is taking too long to respond. It may be overloaded.", retryable=True)
+    if name == "APIConnectionError":
+        return AIError("Couldn't reach the AI provider. Check your internet connection.", retryable=True)
+    status = getattr(exc, "status_code", None)
+    if isinstance(status, int) and status >= 500:
+        return AIError(
+            f"The AI service is busy or temporarily down (error {status}). This usually clears up in a minute.",
+            retryable=True,
+        )
     message = getattr(exc, "message", None) or str(exc)
     return AIError(f"The AI provider returned an error: {message}")
 
@@ -133,7 +157,7 @@ class AnthropicProvider:
         import anthropic
 
         self._anthropic = anthropic
-        self.client = anthropic.Anthropic(api_key=api_key)
+        self.client = anthropic.Anthropic(api_key=api_key, timeout=REQUEST_TIMEOUT, max_retries=MAX_RETRIES)
         self.model = model
 
     def complete_json(self, system: str, prompt: str, schema: dict) -> dict:
@@ -183,7 +207,9 @@ class OpenAICompatibleProvider:
 
         self._openai = openai
         # Local servers like Ollama ignore the key, but the SDK requires one.
-        self.client = openai.OpenAI(api_key=api_key or "not-needed", base_url=base_url)
+        self.client = openai.OpenAI(
+            api_key=api_key or "not-needed", base_url=base_url, timeout=REQUEST_TIMEOUT, max_retries=MAX_RETRIES
+        )
         self.model = model
 
     def complete_json(self, system: str, prompt: str, schema: dict) -> dict:

@@ -1,6 +1,6 @@
 [project]
 name = "journal-cli"
-version = "0.2.0"
+version = "0.2.1"
 description = "Morning journaling CLI: AI pulls the to-dos out of your entry and adds them to Apple Reminders"
 readme = "README.md"
 license = { text = "MIT" }

@@ -16,7 +16,7 @@ from journal.ai import ActionItem, extract_action_items, refine_action_items
 from journal.config import Config, config_path, load_config, run_setup
 from journal.providers import AIError
 from journal.reminders import RemindersError, add_reminders
-from journal.storage import save_entry
+from journal.storage import entry_path, save_entry
 
 
 def _editor_command() -> list[str]:
@@ -36,6 +36,14 @@ def open_editor() -> Optional[str]:
         temp_path = f.name
 
     command = _editor_command()
+    if os.path.basename(command[0]) in ("nano", "pico"):
+        # nano's on-screen "^X Exit" is easy to misread, so spell it out first.
+        print("Your entry opens in nano. Write as much as you like.")
+        print("When you're done: hold Control and press X, then press Y, then Return.\n")
+        try:
+            input("Press Return to start writing...")
+        except EOFError:
+            pass
     try:
         try:
             result = subprocess.run([*command, temp_path])
@@ -95,6 +103,32 @@ def review_loop(provider, items: list[ActionItem], journal_text: str) -> list[Ac
             print(f"{e}\nKeeping the current list. Try again, or press Enter to confirm.", file=sys.stderr)
 
 
+def _confirm(question: str) -> bool:
+    try:
+        answer = input(f"{question} [Y/n]: ").strip().lower()
+    except EOFError:
+        return False
+    return answer in ("", "y", "yes")
+
+
+def find_items(config: Config, content: str):
+    """Ask the AI for action items, offering to retry if the service is busy.
+
+    Returns (provider, items), or None if it gave up.
+    """
+    while True:
+        print("\nLooking for action items...")
+        try:
+            provider = config.provider_client()
+            return provider, extract_action_items(provider, content)
+        except AIError as e:
+            print(f"\n{e}", file=sys.stderr)
+            if e.retryable and _confirm("Try again?"):
+                continue
+            print("Your entry is saved. Run `journal retry` to find its action items later.")
+            return None
+
+
 def write_entry(config: Config) -> None:
     print("Good morning! Opening your journal...\n")
 
@@ -105,15 +139,23 @@ def write_entry(config: Config) -> None:
 
     path = save_entry(content, config.entries_path)
     print(f"Saved to {path}")
+    process_entry(config, content)
 
-    print("\nLooking for action items...")
-    try:
-        provider = config.provider_client()
-        items = extract_action_items(provider, content)
-    except AIError as e:
-        print(f"\n{e}", file=sys.stderr)
-        print("Your entry was saved.")
+
+def retry_today(config: Config) -> None:
+    path = entry_path(config.entries_path)
+    if not path.exists():
+        print("No entry for today yet. Run `journal` to write one.")
+        return
+    print(f"Using {path}")
+    process_entry(config, path.read_text().strip())
+
+
+def process_entry(config: Config, content: str) -> None:
+    found = find_items(config, content)
+    if found is None:
         sys.exit(1)
+    provider, items = found
 
     if not items:
         print("\nNo action items in today's entry. Have a great day!")
@@ -144,6 +186,7 @@ def main(argv: Optional[list[str]] = None) -> None:
     sub = parser.add_subparsers(dest="command")
     sub.add_parser("setup", help="choose your AI provider and API key")
     sub.add_parser("config", help="show where your settings and entries live")
+    sub.add_parser("retry", help="find action items in today's saved entry again")
     args = parser.parse_args(argv)
 
     try:
@@ -165,7 +208,10 @@ def main(argv: Optional[list[str]] = None) -> None:
 
         if config is None:
             config = run_setup()
-        write_entry(config)
+        if args.command == "retry":
+            retry_today(config)
+        else:
+            write_entry(config)
     except KeyboardInterrupt:
         print()
         sys.exit(130)

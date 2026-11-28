@@ -193,3 +193,90 @@ def test_anthropic_refusal_is_reported():
     )
     with pytest.raises(AIError, match="declined"):
         provider.complete_json("system", "prompt", {})
+
+
+def _status_error(module, status):
+    response = httpx.Response(status, request=httpx.Request("POST", "https://example.test"))
+    return module.APIStatusError("busy", response=response, body=None)
+
+
+def test_server_errors_are_retryable_and_friendly():
+    provider = OpenAICompatibleProvider("key", "m", "http://localhost:1/v1")
+
+    def create(**kwargs):
+        raise _status_error(provider._openai, 503)
+
+    provider.client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
+    with pytest.raises(AIError) as info:
+        provider.complete_json("s", "p", {})
+    assert info.value.retryable
+    assert "503" in str(info.value) and "busy" in str(info.value)
+
+
+def test_bad_key_is_not_retryable():
+    provider = OpenAICompatibleProvider("key", "m", "http://localhost:1/v1")
+    response = httpx.Response(401, request=httpx.Request("POST", "https://example.test"))
+
+    def create(**kwargs):
+        raise provider._openai.AuthenticationError("bad key", response=response, body=None)
+
+    provider.client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
+    with pytest.raises(AIError) as info:
+        provider.complete_json("s", "p", {})
+    assert not info.value.retryable
+    assert "journal setup" in str(info.value)
+
+
+def test_find_items_retries_when_asked(monkeypatch):
+    from journal import cli
+
+    attempts = []
+
+    class Flaky:
+        def complete_json(self, system, prompt, schema):
+            attempts.append(1)
+            if len(attempts) == 1:
+                raise AIError("busy", retryable=True)
+            return ITEMS_JSON
+
+    config = Config(provider="custom", model="m")
+    monkeypatch.setattr(Config, "provider_client", lambda self: Flaky())
+    monkeypatch.setattr("builtins.input", lambda prompt="": "")  # Enter = yes, try again
+    provider, items = cli.find_items(config, "entry")
+    assert len(attempts) == 2
+    assert items[0].title == "Email Maria the draft"
+
+
+def test_retry_uses_todays_saved_entry(tmp_path, monkeypatch, capsys):
+    from journal import cli
+
+    entries = tmp_path / "entries"
+    save_entry("Need to call the bank.", entries)
+    config = Config(provider="custom", model="m", entries_dir=str(entries))
+    seen = []
+    monkeypatch.setattr(cli, "process_entry", lambda cfg, content: seen.append(content))
+    cli.retry_today(config)
+    assert seen == ["Need to call the bank."]
+
+
+def test_retry_without_entry(tmp_path, capsys):
+    from journal import cli
+
+    cli.retry_today(Config(provider="custom", model="m", entries_dir=str(tmp_path / "none")))
+    assert "No entry for today" in capsys.readouterr().out
+
+
+def test_clients_do_not_hang():
+    from journal.providers import MAX_RETRIES, REQUEST_TIMEOUT
+
+    for provider in (AnthropicProvider("sk-ant-x", "m"), OpenAICompatibleProvider("k", "m", "http://localhost:1/v1")):
+        assert provider.client.timeout == REQUEST_TIMEOUT
+        assert provider.client.max_retries == MAX_RETRIES
+
+
+def test_timeout_message_is_not_about_the_internet():
+    from journal.providers import _friendly_error
+
+    exc = type("APITimeoutError", (Exception,), {})()
+    err = _friendly_error(exc, "m")
+    assert err.retryable and "too long" in str(err)

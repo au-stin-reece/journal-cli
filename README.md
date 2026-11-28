@@ -70,6 +70,7 @@ If one of `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY` or `OPENROUTER
 | Command | What it does |
 | --- | --- |
 | `journal` | Write today's entry |
+| `journal retry` | Find action items in today's saved entry again (for example, if the AI service was down) |
 | `journal setup` | Change your API key, provider, or model |
 | `journal config` | Show where your settings and entries live |
 
@@ -90,7 +91,7 @@ Settings live in `~/.config/journal/config.json`, readable only by you. `journal
 - **`model`:** any model your provider offers. Leave it out to use the default above. You can also set `JOURNAL_MODEL` for a single run.
 - **`reminders_list`:** which Reminders list to add to. Leave it out to use your default list.
 - **`entries_dir`:** where entries are saved. Defaults to `~/Documents/Journal`.
-- **Editor:** journal opens `$VISUAL` or `$EDITOR` (for example `export EDITOR="code --wait"`), falling back to `nano`.
+- **Editor:** journal opens `$VISUAL` or `$EDITOR` (for example `export EDITOR="code --wait"`), falling back to `nano`. In nano, save and finish with Control+X, then Y, then Return.
 
 ## Your entries
 
