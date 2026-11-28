@@ -57,6 +57,13 @@ def add_reminders(items: list[ActionItem], list_name: Optional[str] = None) -> N
             "Your terminal isn't allowed to control Reminders yet. Open System Settings → "
             "Privacy & Security → Automation, turn on Reminders for your terminal app, then try again."
         )
+    if "-1712" in err:
+        # Usually the one-time permission dialog sat unanswered (it can open
+        # behind other windows), or Reminders was slow to launch.
+        raise RemindersError(
+            "Reminders didn't respond in time. If macOS asked whether your terminal may control "
+            "Reminders, click OK, then run `journal retry`."
+        )
     if list_name and ("-1728" in err or "Can’t get list" in err or "Can't get list" in err):
         raise RemindersError(f"There's no Reminders list named {list_name!r}.")
     raise RemindersError(f"Couldn't add to Reminders: {err.strip()}")

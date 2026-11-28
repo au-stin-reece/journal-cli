@@ -280,3 +280,16 @@ def test_timeout_message_is_not_about_the_internet():
     exc = type("APITimeoutError", (Exception,), {})()
     err = _friendly_error(exc, "m")
     assert err.retryable and "too long" in str(err)
+
+
+def test_reminders_timeout_explains_the_permission_dialog(monkeypatch):
+    from journal import reminders
+
+    monkeypatch.setattr(reminders.sys, "platform", "darwin")
+    monkeypatch.setattr(
+        reminders.subprocess,
+        "run",
+        lambda *a, **k: SimpleNamespace(returncode=1, stderr="execution error: AppleEvent timed out. (-1712)"),
+    )
+    with pytest.raises(reminders.RemindersError, match="click OK"):
+        reminders.add_reminders([ActionItem("Write cards", "")])
