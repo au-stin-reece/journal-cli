@@ -25,17 +25,27 @@ Revising...
 
 ## Install
 
-You need macOS and [uv](https://docs.astral.sh/uv/). If you don't have uv yet: `brew install uv`.
+You need macOS. Install [uv](https://docs.astral.sh/uv/) first, which installs journal and the Python it needs (skip this if you already have uv):
+
+```bash
+brew install uv
+```
+
+No Homebrew? Use `curl -LsSf https://astral.sh/uv/install.sh | sh` instead.
+
+Then install journal:
 
 ```bash
 uv tool install git+https://github.com/au-stin-reece/journal-cli
 ```
 
-Then run:
+And run it:
 
 ```bash
 journal
 ```
+
+If your shell says `journal: command not found`, run `uv tool update-shell`, then open a new terminal window.
 
 The first time, it asks for an API key, works out the provider from the key, and checks that the key works. That's the whole setup.
 
