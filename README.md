@@ -1,56 +1,116 @@
 # journal
 
-A morning journaling CLI for macOS. Write a journal entry in your editor, and Claude extracts action items and sends them to your [Things 3](https://culturedcode.com/things/) inbox.
+A morning journaling CLI for macOS. Write freely in your editor. An AI model pulls out the things you said you'd do and adds them to Apple Reminders.
 
-## How it works
+Works with whatever AI you already have a key for: Anthropic (Claude), OpenAI, Google Gemini, OpenRouter, or a local model through Ollama.
 
-1. Run `journal` — your text editor opens
-2. Write your morning journal entry, save, and close
-3. Claude reads your entry and pulls out concrete action items
-4. Review the list — accept, revise with natural language feedback, or skip
-5. Confirmed items get sent to your Things 3 inbox
+```
+$ journal
+Good morning! Opening your journal...
 
-## Setup
+Saved to ~/Documents/Journal/2026-11-27.md
 
-Requires Python 3.9+ and an [Anthropic API key](https://console.anthropic.com/).
+Looking for action items...
 
-```bash
-git clone <repo-url> ~/Documents/journal
-cd ~/Documents/journal
-python3 -m venv .venv
-source .venv/bin/activate
-pip install --upgrade pip
-pip install -e .
+  1. Email Maria the proposal draft by Thursday
+     I told Maria I'd send the draft by Thursday.
+  2. Book a dentist appointment
+     Need to finally book the dentist.
+
+Enter: add to Reminders   s: skip   or describe what to change
+> make the dentist one say next week
+
+Revising...
 ```
 
-Create a `.env` file with your API key:
+## Install
+
+You need macOS and [uv](https://docs.astral.sh/uv/). If you don't have uv yet: `brew install uv`.
 
 ```bash
-cp .env.example .env
-# edit .env and add your key
+uv tool install git+https://github.com/au-stin-reece/journal-cli
 ```
 
-## Run from anywhere
-
-Add this alias to your `~/.zshrc` (or `~/.bashrc`):
+Then run:
 
 ```bash
-alias journal="source ~/Documents/journal/.venv/bin/activate && ~/Documents/journal/.venv/bin/journal"
+journal
 ```
 
-Then reload your shell:
+The first time, it asks for an API key, works out the provider from the key, and checks that the key works. That's the whole setup.
+
+The first time items go to Reminders, macOS asks whether your terminal may control Reminders. Click **OK**.
+
+## Getting an API key
+
+Any one of these works:
+
+| Provider | Get a key | Default model |
+| --- | --- | --- |
+| Anthropic | [console.anthropic.com](https://console.anthropic.com/settings/keys) | `claude-opus-5-5` |
+| OpenAI | [platform.openai.com](https://platform.openai.com/api-keys) | `gpt-6.2-astra` |
+| Google Gemini | [aistudio.google.com](https://aistudio.google.com/apikey) | `gemini-4-hydrogen` |
+| OpenRouter | [openrouter.ai](https://openrouter.ai/keys) | `openrouter/auto` |
+| Ollama, LM Studio, Groq, or any OpenAI-compatible API | Press Enter at the key prompt, then give the server's URL and a model name | (you choose) |
+
+If one of `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY` or `OPENROUTER_API_KEY` is already set in your shell, journal uses it and skips setup.
+
+## Commands
+
+| Command | What it does |
+| --- | --- |
+| `journal` | Write today's entry |
+| `journal setup` | Change your API key, provider, or model |
+| `journal config` | Show where your settings and entries live |
+
+## Settings
+
+Settings live in `~/.config/journal/config.json`, readable only by you. `journal setup` writes it, and you can also edit it by hand:
+
+```json
+{
+  "provider": "anthropic",
+  "api_key": "sk-ant-...",
+  "model": "claude-sonnet-5-5",
+  "reminders_list": "Today",
+  "entries_dir": "~/Documents/Journal"
+}
+```
+
+- **`model`:** any model your provider offers. Leave it out to use the default above. You can also set `JOURNAL_MODEL` for a single run.
+- **`reminders_list`:** which Reminders list to add to. Leave it out to use your default list.
+- **`entries_dir`:** where entries are saved. Defaults to `~/Documents/Journal`.
+- **Editor:** journal opens `$VISUAL` or `$EDITOR` (for example `export EDITOR="code --wait"`), falling back to `nano`.
+
+## Your entries
+
+Each day's entry is a plain Markdown file named by date (`2026-11-27.md`). If you journal twice in one day, the second entry is appended to the same file.
+
+## Privacy
+
+Entries are saved only on your machine. To find action items, the text of each entry, plus anything you type while revising the list, is sent to the AI provider you configured. Their data policies apply. If you'd rather nothing leave your computer, use a local model through [Ollama](https://ollama.com).
+
+## Updating and uninstalling
 
 ```bash
-source ~/.zshrc
+uv tool upgrade journal-cli
 ```
 
-Now you can type `journal` from any terminal.
+```bash
+uv tool uninstall journal-cli
+```
 
-## Configuration
+Uninstalling leaves your entries and settings in place.
 
-- **Editor:** Set the `EDITOR` environment variable to use your preferred editor (defaults to `nano`). Example: `export EDITOR=vim`
-- **API key:** Set `ANTHROPIC_API_KEY` in your `.env` file or export it in your shell.
+## Development
 
-## Journal entries
+```bash
+git clone https://github.com/au-stin-reece/journal-cli
+cd journal-cli
+uv venv && uv pip install -e '.[dev]'
+.venv/bin/pytest
+```
 
-Entries are saved as markdown files in the `entries/` directory, named by date (`2025-01-15.md`). Multiple entries on the same day are appended to the same file.
+## License
+
+[MIT](LICENSE)

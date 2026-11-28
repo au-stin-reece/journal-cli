@@ -2,33 +2,52 @@
 
 from __future__ import annotations
 
+import argparse
 import os
+import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
+from typing import Optional
 
-from journal.ai import extract_action_items, refine_action_items, ActionItem
+from journal import __version__
+from journal.ai import ActionItem, extract_action_items, refine_action_items
+from journal.config import Config, config_path, load_config, run_setup
+from journal.providers import AIError
+from journal.reminders import RemindersError, add_reminders
 from journal.storage import save_entry
-from journal.things import send_to_things
 
 
-def open_editor() -> str | None:
-    """Open $EDITOR for journal writing. Returns content or None if empty."""
-    editor = os.environ.get("EDITOR", "nano")
+def _editor_command() -> list[str]:
+    """The user's editor, split so values like "code --wait" work."""
+    editor = os.environ.get("VISUAL") or os.environ.get("EDITOR")
+    if editor:
+        return shlex.split(editor)
+    for fallback in ("nano", "vim", "vi"):
+        if shutil.which(fallback):
+            return [fallback]
+    return ["vi"]
 
+
+def open_editor() -> Optional[str]:
+    """Open the user's editor for writing. Returns the text, or None if empty."""
     with tempfile.NamedTemporaryFile(suffix=".md", prefix="journal-", mode="w", delete=False) as f:
         temp_path = f.name
 
+    command = _editor_command()
     try:
-        result = subprocess.run([editor, temp_path])
+        try:
+            result = subprocess.run([*command, temp_path])
+        except FileNotFoundError:
+            print(f"Couldn't find your editor ({command[0]}). Set $EDITOR, e.g. export EDITOR=nano", file=sys.stderr)
+            return None
         if result.returncode != 0:
             print(f"Editor exited with code {result.returncode}", file=sys.stderr)
             return None
-
         with open(temp_path) as f:
             content = f.read().strip()
-
-        return content if content else None
+        return content or None
     finally:
         try:
             os.unlink(temp_path)
@@ -37,32 +56,27 @@ def open_editor() -> str | None:
 
 
 def display_action_items(items: list[ActionItem]) -> None:
-    """Print action items with numbered indices."""
     print()
-    print("=" * 50)
-    print("  Action Items")
-    print("=" * 50)
     for i, item in enumerate(items, 1):
-        print(f"\n  {i}. {item.title}")
-        print(f"     {item.notes}")
+        print(f"  {i}. {item.title}")
+        if item.notes:
+            print(f"     {item.notes}")
     print()
 
 
-def review_loop(items: list[ActionItem], journal_text: str) -> list[ActionItem]:
+def review_loop(provider, items: list[ActionItem], journal_text: str) -> list[ActionItem]:
     """
-    Natural language review loop. The user can type feedback to revise
-    the list, press Enter to confirm, or 's' to skip.
+    Show the items and let the user confirm, skip, or describe changes in
+    plain language ("drop the second one", "make #3 due Friday").
     """
     current = list(items)
-
     while True:
         display_action_items(current)
-
         if not current:
-            print("  No action items remaining.")
+            print("  No action items left.")
             return []
 
-        print("[Enter] send to Things  |  [s] skip  |  or type feedback to revise")
+        print("Enter: add to Reminders   s: skip   or describe what to change")
         try:
             user_input = input("> ").strip()
         except (EOFError, KeyboardInterrupt):
@@ -71,52 +85,90 @@ def review_loop(items: list[ActionItem], journal_text: str) -> list[ActionItem]:
 
         if user_input == "":
             return current
-        if user_input.lower() == "s":
+        if user_input.lower() in ("s", "skip", "q", "quit"):
             return []
 
-        # Natural language refinement
         print("\nRevising...")
         try:
-            current = refine_action_items(current, user_input, journal_text)
-        except Exception as e:
-            print(f"Error revising: {e}", file=sys.stderr)
-            print("Keeping current list. Try again or press Enter to confirm.")
+            current = refine_action_items(provider, current, user_input, journal_text)
+        except AIError as e:
+            print(f"{e}\nKeeping the current list. Try again, or press Enter to confirm.", file=sys.stderr)
 
 
-def main() -> None:
-    """Main entry point for the journal CLI."""
+def write_entry(config: Config) -> None:
     print("Good morning! Opening your journal...\n")
 
     content = open_editor()
     if not content:
-        print("Empty entry. Nothing to save.")
-        sys.exit(0)
+        print("Empty entry. Nothing saved.")
+        return
 
-    path = save_entry(content)
-    print(f"Entry saved to {path}")
+    path = save_entry(content, config.entries_path)
+    print(f"Saved to {path}")
 
-    print("\nExtracting action items...")
+    print("\nLooking for action items...")
     try:
-        items = extract_action_items(content)
-    except Exception as e:
-        print(f"\nError extracting action items: {e}", file=sys.stderr)
-        print("Your journal entry was saved successfully.")
+        provider = config.provider_client()
+        items = extract_action_items(provider, content)
+    except AIError as e:
+        print(f"\n{e}", file=sys.stderr)
+        print("Your entry was saved.")
         sys.exit(1)
 
     if not items:
-        print("\nNo action items found in your entry. Have a great day!")
-        sys.exit(0)
+        print("\nNo action items in today's entry. Have a great day!")
+        return
 
-    confirmed = review_loop(items, content)
+    confirmed = review_loop(provider, items, content)
+    if not confirmed:
+        print("\nNothing added to Reminders. Have a great day!")
+        return
 
-    if confirmed:
-        print(f"\nSending {len(confirmed)} item(s) to Things 3...")
-        send_to_things(confirmed)
-        print("Done! Items added to your Things inbox.")
-    else:
-        print("\nNo items sent to Things 3.")
+    try:
+        add_reminders(confirmed, config.reminders_list)
+    except RemindersError as e:
+        print(f"\n{e}", file=sys.stderr)
+        sys.exit(1)
 
-    print("\nHave a great day!")
+    where = f"your {config.reminders_list!r} list" if config.reminders_list else "Reminders"
+    noun = "reminder" if len(confirmed) == 1 else "reminders"
+    print(f"\n✓ Added {len(confirmed)} {noun} to {where}. Have a great day!")
+
+
+def main(argv: Optional[list[str]] = None) -> None:
+    parser = argparse.ArgumentParser(
+        prog="journal",
+        description="Write a morning journal entry. AI pulls out your to-dos and adds them to Apple Reminders.",
+    )
+    parser.add_argument("--version", action="version", version=f"journal-cli {__version__}")
+    sub = parser.add_subparsers(dest="command")
+    sub.add_parser("setup", help="choose your AI provider and API key")
+    sub.add_parser("config", help="show where your settings and entries live")
+    args = parser.parse_args(argv)
+
+    try:
+        if args.command == "setup":
+            run_setup(load_config())
+            return
+
+        config = load_config()
+        if args.command == "config":
+            print(f"Settings: {config_path()}")
+            if config:
+                print(f"Provider: {config.provider}")
+                print(f"Model:    {config.model or os.environ.get('JOURNAL_MODEL') or '(default)'}")
+                print(f"Entries:  {config.entries_path}")
+                print(f"Reminders list: {config.reminders_list or '(default list)'}")
+            else:
+                print("Not set up yet. Run `journal setup`.")
+            return
+
+        if config is None:
+            config = run_setup()
+        write_entry(config)
+    except KeyboardInterrupt:
+        print()
+        sys.exit(130)
 
 
 if __name__ == "__main__":

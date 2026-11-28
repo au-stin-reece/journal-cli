@@ -1,16 +1,9 @@
-"""Extract action items from journal entries using Claude API."""
+"""Extract action items from journal entries with whichever AI the user configured."""
 
 from __future__ import annotations
 
 import json
-import os
-import sys
 from dataclasses import dataclass
-
-import anthropic
-from dotenv import load_dotenv
-
-MODEL = "claude-sonnet-4-5-20250929"
 
 
 @dataclass
@@ -73,70 +66,37 @@ ACTION_ITEMS_SCHEMA = {
 }
 
 
-def _get_client() -> anthropic.Anthropic:
-    load_dotenv()
-    api_key = os.environ.get("ANTHROPIC_API_KEY")
-    if not api_key:
-        print("Error: ANTHROPIC_API_KEY not set. Add it to .env or export it.", file=sys.stderr)
-        sys.exit(1)
-    return anthropic.Anthropic(api_key=api_key)
+def _to_items(result: dict) -> list[ActionItem]:
+    return [
+        ActionItem(title=str(item.get("title", "")).strip(), notes=str(item.get("notes", "")).strip())
+        for item in result.get("action_items", [])
+        if str(item.get("title", "")).strip()
+    ]
 
 
-def _parse_action_items(response) -> list[ActionItem]:
-    result = json.loads(response.content[0].text)
-    return [ActionItem(title=item["title"], notes=item["notes"]) for item in result["action_items"]]
-
-
-def extract_action_items(journal_text: str) -> list[ActionItem]:
-    """Send journal text to Claude and extract structured action items."""
-    client = _get_client()
-    response = client.messages.create(
-        model=MODEL,
-        max_tokens=1024,
-        system=EXTRACTION_SYSTEM_PROMPT,
-        messages=[{"role": "user", "content": f"Here is my journal entry for today:\n\n{journal_text}"}],
-        output_config={
-            "format": {
-                "type": "json_schema",
-                "schema": ACTION_ITEMS_SCHEMA,
-            }
-        },
+def extract_action_items(provider, journal_text: str) -> list[ActionItem]:
+    """Ask the model for concrete action items in a journal entry."""
+    result = provider.complete_json(
+        EXTRACTION_SYSTEM_PROMPT,
+        f"Here is my journal entry for today:\n\n{journal_text}",
+        ACTION_ITEMS_SCHEMA,
     )
-    return _parse_action_items(response)
+    return _to_items(result)
 
 
-def refine_action_items(
-    current_items: list[ActionItem],
-    feedback: str,
-    journal_text: str,
-) -> list[ActionItem]:
+def refine_action_items(provider, current_items: list[ActionItem], feedback: str, journal_text: str) -> list[ActionItem]:
     """Revise action items based on natural language feedback."""
-    client = _get_client()
-
     current_list = json.dumps(
         [{"title": item.title, "notes": item.notes} for item in current_items],
         indent=2,
     )
-
-    response = client.messages.create(
-        model=MODEL,
-        max_tokens=1024,
-        system=REFINEMENT_SYSTEM_PROMPT,
-        messages=[
-            {
-                "role": "user",
-                "content": (
-                    f"Original journal entry:\n\n{journal_text}\n\n"
-                    f"Current action items:\n{current_list}\n\n"
-                    f"My feedback: {feedback}"
-                ),
-            }
-        ],
-        output_config={
-            "format": {
-                "type": "json_schema",
-                "schema": ACTION_ITEMS_SCHEMA,
-            }
-        },
+    result = provider.complete_json(
+        REFINEMENT_SYSTEM_PROMPT,
+        (
+            f"Original journal entry:\n\n{journal_text}\n\n"
+            f"Current action items:\n{current_list}\n\n"
+            f"My feedback: {feedback}"
+        ),
+        ACTION_ITEMS_SCHEMA,
     )
-    return _parse_action_items(response)
+    return _to_items(result)
